@@ -39,6 +39,7 @@ import type { ActionMenuEntry } from '../components/ui'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
 import GradeForm, { GradeDraft } from '../components/assignments/GradeForm'
 import AssignedAssignmentEditor from '../components/assignments/AssignedAssignmentEditor'
+import AssignmentMaterialsSection from '../components/assignments/AssignmentMaterialsSection'
 import AssignmentTimeLog from '../components/assignments/AssignmentTimeLog'
 import {
   AssignmentInfo,
@@ -278,6 +279,11 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
                 <div className="bg-panel-2 rounded-card p-4"><h3 className="font-semibold text-ink">Student working notes</h3><p className="whitespace-pre-wrap text-sm text-muted mt-2">{selectedAssignment.student_notes}</p></div>
               )}
               <AssignmentInfo collapsible description={selectedAssignment.template?.description} instructions={selectedAssignment.template?.instructions} customInstructions={selectedAssignment.custom_instructions} />
+              <AssignmentMaterialsSection
+                assignment={selectedAssignment}
+                wrapperClassName="bg-panel-2 rounded-card p-4"
+                titleClassName="font-semibold text-ink mb-3 flex items-center gap-2 text-[13px]"
+              />
               <details className="bg-panel-2 border border-line rounded-card p-4">
                 <summary className="text-[12px] font-semibold text-ink cursor-pointer">
                   Work sessions · {selectedAssignment.time_spent_minutes ?? 0}{' '}
