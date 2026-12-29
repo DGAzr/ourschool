@@ -34,6 +34,7 @@ from app.routers.auth import get_current_active_user
 from app.core.browser_sessions import resolve_browser_session, revoke_browser_sessions
 from app.schemas.user import User as UserSchema
 from app.schemas.user import UserCreate, UserUpdate, validate_password_strength
+from app.services import mfa
 
 router = APIRouter()
 
@@ -389,6 +390,47 @@ def reset_user_password(
         "temporary_password": temp_password,
         "user_id": target_user.id,
         "username": target_user.username,
+    }
+
+
+@router.post("/{user_id}/mfa/reset")
+def reset_user_mfa(
+    user_id: int,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_active_user)],
+):
+    """Clear a user's two-factor auth (Admin only) — the lost-device backstop.
+
+    Removes the TOTP secret and recovery codes and revokes the user's sessions
+    so they sign back in with just their password and can re-enroll.
+    """
+    if current_user.role != UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only administrators can reset two-factor authentication",
+        )
+    target_user = db.query(User).filter(User.id == user_id).first()
+    if not target_user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="User not found"
+        )
+    # Mirror the password-reset policy: an admin can't override another admin.
+    if target_user.role == UserRole.ADMIN and target_user.id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot reset another administrator's two-factor authentication",
+        )
+
+    was_enabled = target_user.mfa_enabled
+    mfa.disable(db, target_user)
+    if was_enabled:
+        revoke_browser_sessions(db, target_user.id)
+    db.commit()
+    return {
+        "message": f"Two-factor authentication reset for {target_user.username}",
+        "user_id": target_user.id,
+        "username": target_user.username,
+        "was_enabled": was_enabled,
     }
 
 

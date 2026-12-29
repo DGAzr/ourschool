@@ -53,7 +53,7 @@ import { type TermCreate } from '../types'
 import {
   LayoutDashboard, Calendar, BookOpen, Coins, BookMarked, Tag, Users,
   Key, HardDrive, AlertTriangle, Plus,
-  Download, Upload, Edit2, Trash2, CheckCircle2, FileText, X,
+  Download, Upload, Edit2, Trash2, CheckCircle2, FileText, X, ShieldOff,
 } from 'lucide-react'
 
 // ── Category rail ──────────────────────────────────────────────────────────
@@ -87,6 +87,7 @@ type PendingAction =
   | { kind: 'delete-subject'; id: number }
   | { kind: 'delete-user'; id: number }
   | { kind: 'reset-password'; id: number; username: string }
+  | { kind: 'reset-mfa'; id: number; username: string }
 
 // ── Shared section chrome ──────────────────────────────────────────────────
 const SectionHeader: React.FC<{ title: string; desc: string }> = ({ title, desc }) => (
@@ -772,6 +773,16 @@ const Admin: React.FC = () => {
     } catch (err) { setUserError(`Failed to reset password: ${getErrorMessage(err)}`) }
   }
 
+  const handleResetMfa = (id: number, username: string) => setPendingAction({ kind: 'reset-mfa', id, username })
+
+  const performResetMfa = async (id: number, username: string) => {
+    try {
+      await usersApi.resetMfa(id)
+      setUsers(prev => prev.map(u => u.id === id ? { ...u, mfa_enabled: false } : u))
+      toast(`Two-factor authentication reset for ${username}`)
+    } catch (err) { setUserError(`Failed to reset two-factor authentication: ${getErrorMessage(err)}`) }
+  }
+
   const openEditUser = (u: User) => {
     setEditingUser(u)
     setEditUserErrors({})
@@ -842,6 +853,7 @@ const Admin: React.FC = () => {
       case 'delete-subject': performSubjectDelete(action.id); break
       case 'delete-user': performDeleteUser(action.id); break
       case 'reset-password': performResetPassword(action.id, action.username); break
+      case 'reset-mfa': performResetMfa(action.id, action.username); break
     }
   }
 
@@ -876,6 +888,12 @@ const Admin: React.FC = () => {
         title: 'Reset password',
         message: <>Reset password for <strong className="text-ink">{pendingAction.username}</strong>? This will generate a temporary password.</>,
         confirmLabel: 'Reset password',
+        tone: 'warn',
+      }
+      case 'reset-mfa': return {
+        title: 'Reset two-factor authentication',
+        message: <>Turn off two-factor authentication for <strong className="text-ink">{pendingAction.username}</strong>? They'll sign in with just their password until they set it up again. Use this when they've lost their authenticator.</>,
+        confirmLabel: 'Reset two-factor',
         tone: 'warn',
       }
     }
@@ -1756,6 +1774,7 @@ const Admin: React.FC = () => {
                           <div className="flex items-center gap-2">
                             <button aria-label={`Edit user ${u.username}`} onClick={() => openEditUser(u)} className="text-muted hover:text-ink transition-colors" title="Edit"><Edit2 className="h-4 w-4" /></button>
                             <button aria-label={`Reset password for ${u.username}`} onClick={() => handleResetPassword(u.id, u.username)} className="text-muted hover:text-sub-fg transition-colors" title="Reset password"><Key className="h-4 w-4" /></button>
+                            {u.mfa_enabled && <button aria-label={`Reset two-factor authentication for ${u.username}`} onClick={() => handleResetMfa(u.id, u.username)} className="text-muted hover:text-sub-fg transition-colors" title="Reset two-factor authentication"><ShieldOff className="h-4 w-4" /></button>}
                             <button aria-label={`Delete user ${u.username}`} onClick={() => handleDeleteUser(u.id)} className="text-muted hover:text-neg-fg transition-colors" title="Delete"><Trash2 className="h-4 w-4" /></button>
                           </div>
                         </td>

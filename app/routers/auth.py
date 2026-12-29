@@ -31,15 +31,34 @@ from sqlalchemy import or_
 
 from app.core.database import get_db
 from app.core.logging import get_logger, log_authentication_event
-from app.core.security import get_password_hash, verify_password
+from app.core.security import (
+    create_access_token,
+    decode_token,
+    get_password_hash,
+    verify_password,
+)
 from app.core.browser_sessions import (
     resolve_browser_session,
+    revoke_browser_sessions,
     session_state,
     issue_session_token,
 )
 from app.models.browser_session import BrowserSession
 from app.models.user import User, UserRole
-from app.schemas.user import Token, SessionState, SwitchToStudent, ReturnToAdmin
+from app.schemas.user import (
+    Token,
+    LoginResult,
+    MfaActivateRequest,
+    MfaDisableRequest,
+    MfaLoginRequest,
+    MfaSetupResponse,
+    MfaStatus,
+    RecoveryCodesResponse,
+    SessionState,
+    SwitchToStudent,
+    ReturnToAdmin,
+)
+from app.services import mfa
 
 logger = get_logger("auth")
 
@@ -55,6 +74,9 @@ _LOGIN_WINDOW_SECONDS = 300
 _LOGIN_MAX_ATTEMPTS = 8
 _LOGIN_MAX_IP_ATTEMPTS = 40
 _LOGIN_MAX_TRACKED_KEYS = 4096
+# Lifetime of the short-lived token that proves the password step passed and
+# authorizes the second (TOTP) step.
+_MFA_CHALLENGE_MINUTES = 5
 _login_failures: Dict[Tuple[str, str], Deque[float]] = OrderedDict()
 _login_lock = threading.Lock()
 
@@ -120,6 +142,35 @@ def _record_login_failure(ip: str, username: str) -> None:
 def _clear_login_failures(ip: str, username: str) -> None:
     with _login_lock:
         _login_failures.pop(_login_key(ip, username), None)
+
+
+def _issue_mfa_challenge(user: User) -> str:
+    """Short-lived bearer proving the password step passed for this user."""
+    return create_access_token(
+        {"sub": user.external_id, "purpose": "mfa"},
+        expires_delta=timedelta(minutes=_MFA_CHALLENGE_MINUTES),
+    )
+
+
+def _start_session(db: Session, user: User) -> dict:
+    """Create a fresh browser session for *user* and return the issued token."""
+    # Opportunistic cleanup keeps expired session secrets out of the database.
+    db.query(BrowserSession).filter(
+        or_(
+            BrowserSession.expires_at <= datetime.now(timezone.utc),
+            BrowserSession.revoked_at.isnot(None),
+        )
+    ).delete(synchronize_session=False)
+    session = BrowserSession(
+        original_user_id=user.id,
+        effective_user_id=user.id,
+        original_role=user.role.value,
+        generation=0,
+        started_at=datetime.now(timezone.utc),
+    )
+    db.add(session)
+    db.flush()
+    return issue_session_token(db, session, user)
 
 
 def get_user_by_username(db: Session, username: str):
@@ -197,13 +248,13 @@ async def get_current_admin_user(
     return current_user
 
 
-@router.post("/login", response_model=Token)
+@router.post("/login", response_model=LoginResult)
 async def login_for_access_token(
     request: Request,
     form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
     db: Annotated[Session, Depends(get_db)],
 ):
-    """Login for access token."""
+    """Verify credentials; issue a session, or an MFA challenge if TOTP is on."""
     ip = _client_ip(request)
     _check_login_rate_limit(ip, form_data.username)
 
@@ -245,28 +296,83 @@ async def login_for_access_token(
         user.must_change_password = True
         db.commit()
 
-    # Opportunistic cleanup keeps expired session secrets out of the database.
-    db.query(BrowserSession).filter(
-        or_(
-            BrowserSession.expires_at <= datetime.now(timezone.utc),
-            BrowserSession.revoked_at.isnot(None),
+    # TOTP accounts don't get a session from the password alone: hand back a
+    # short-lived challenge that /login/mfa exchanges for a session once a
+    # valid code is supplied. The password was already confirmed above.
+    if user.mfa_enabled:
+        log_authentication_event(
+            "login",
+            user_id=str(user.id),
+            username=user.username,
+            success=True,
+            reason="mfa_challenge_issued",
         )
-    ).delete(synchronize_session=False)
-    session = BrowserSession(
-        original_user_id=user.id,
-        effective_user_id=user.id,
-        original_role=user.role.value,
-        generation=0,
-        started_at=datetime.now(timezone.utc),
-    )
-    db.add(session)
-    db.flush()
-    result = issue_session_token(db, session, user)
+        return LoginResult(mfa_required=True, mfa_token=_issue_mfa_challenge(user))
+
+    result = _start_session(db, user)
 
     log_authentication_event(
         "login", user_id=str(user.id), username=user.username, success=True
     )
 
+    return LoginResult(
+        access_token=result["access_token"],
+        token_type=result["token_type"],
+        session=result["session"],
+    )
+
+
+@router.post("/login/mfa", response_model=Token)
+async def login_mfa(
+    request: Request,
+    data: MfaLoginRequest,
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Second login step: exchange the challenge + a TOTP/recovery code for a session."""
+    ip = _client_ip(request)
+    payload = decode_token(data.mfa_token)
+    external_id = payload.get("sub")
+    if payload.get("purpose") != "mfa" or not isinstance(external_id, str):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This verification step has expired. Please sign in again.",
+        )
+
+    # Namespaced rate-limit key so code guessing is bounded per account even
+    # though the username never reaches this step.
+    rate_key = f"mfa:{external_id}"
+    _check_login_rate_limit(ip, rate_key)
+
+    user = db.query(User).filter(User.external_id == external_id).first()
+    if not user or not user.is_active or not user.mfa_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This verification step has expired. Please sign in again.",
+        )
+
+    if not mfa.verify_login(db, user, data.code):
+        _record_login_failure(ip, rate_key)
+        log_authentication_event(
+            "login",
+            user_id=str(user.id),
+            username=user.username,
+            success=False,
+            reason="invalid_mfa_code",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect or expired verification code.",
+        )
+
+    _clear_login_failures(ip, rate_key)
+    result = _start_session(db, user)
+    log_authentication_event(
+        "login",
+        user_id=str(user.id),
+        username=user.username,
+        success=True,
+        reason="mfa_verified",
+    )
     return result
 
 
@@ -400,3 +506,126 @@ def logout_session(
     session.pin_failures = 0
     session.pin_blocked_until = None
     db.commit()
+
+
+# --- TOTP two-factor enrollment (self-service) -----------------------------
+
+
+def _reject_guided(request: Request) -> None:
+    """MFA self-service is the account owner's own; not a parent-run student session."""
+    if request.state.browser_session.is_guided:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Two-factor settings are unavailable during a student session.",
+        )
+
+
+def _verify_reauth(db: Session, user: User, data: MfaDisableRequest) -> bool:
+    """Confirm the owner is present: current password, or a live TOTP code."""
+    if data.password and verify_password(data.password, user.hashed_password):
+        return True
+    if data.code and user.mfa_enabled and mfa.verify_totp_only(user, data.code):
+        return True
+    return False
+
+
+@router.get("/mfa/status", response_model=MfaStatus)
+def mfa_status(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    return MfaStatus(
+        mfa_enabled=current_user.mfa_enabled,
+        recovery_codes_remaining=mfa.unused_recovery_code_count(db, current_user),
+    )
+
+
+@router.post("/mfa/setup", response_model=MfaSetupResponse)
+def mfa_setup(
+    request: Request,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Generate a fresh (not-yet-active) secret and return the enrollment QR."""
+    _reject_guided(request)
+    if current_user.mfa_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Two-factor authentication is already enabled. Disable it first to re-enroll.",
+        )
+    material = mfa.begin_setup(db, current_user)
+    db.commit()
+    return MfaSetupResponse(**material)
+
+
+@router.post("/mfa/activate", response_model=RecoveryCodesResponse)
+def mfa_activate(
+    request: Request,
+    data: MfaActivateRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Confirm the pending secret with a code; enable MFA and return recovery codes."""
+    _reject_guided(request)
+    codes = mfa.activate(db, current_user, data.code)
+    if codes is None:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="That code didn't match. Start setup again and scan the new code.",
+        )
+    db.commit()
+    logger.info(
+        "MFA enabled", extra={"event": "auth_mfa_enabled", "user_id": current_user.id}
+    )
+    return RecoveryCodesResponse(recovery_codes=codes)
+
+
+@router.post("/mfa/disable", status_code=204)
+def mfa_disable(
+    request: Request,
+    data: MfaDisableRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Turn off MFA after re-confirming the owner (password or a live code)."""
+    _reject_guided(request)
+    if not current_user.mfa_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Two-factor authentication is not enabled.",
+        )
+    if not _verify_reauth(db, current_user, data):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Confirm your password or a current authenticator code to continue.",
+        )
+    mfa.disable(db, current_user)
+    db.commit()
+    logger.info(
+        "MFA disabled", extra={"event": "auth_mfa_disabled", "user_id": current_user.id}
+    )
+
+
+@router.post("/mfa/recovery-codes", response_model=RecoveryCodesResponse)
+def mfa_regenerate_recovery_codes(
+    request: Request,
+    data: MfaDisableRequest,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Replace the recovery codes with a fresh batch (invalidates the old set)."""
+    _reject_guided(request)
+    if not current_user.mfa_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Two-factor authentication is not enabled.",
+        )
+    if not _verify_reauth(db, current_user, data):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Confirm your password or a current authenticator code to continue.",
+        )
+    codes = mfa.replace_recovery_codes(db, current_user)
+    db.commit()
+    return RecoveryCodesResponse(recovery_codes=codes)

@@ -52,7 +52,7 @@ from .paperless import (
 from .shop import ShopCategory, ShopImage, ShopItem, ShopRedemption
 from .subject import Subject
 from .term import GradeHistory, StudentTermGrade, Term, TermSubject, TermType
-from .user import User, UserRole
+from .user import User, UserRole, UserRecoveryCode
 from .points import StudentPoints, PointTransaction, SystemSettings
 
 __all__ = [
@@ -98,5 +98,6 @@ __all__ = [
     "TermSubject",
     "TermType",
     "User",
+    "UserRecoveryCode",
     "UserRole",
 ]

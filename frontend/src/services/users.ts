@@ -49,6 +49,10 @@ export const usersApi = {
   delete: (id: number) => api.delete(`/users/${id}`),
   
   resetPassword: (id: number) => api.post(`/users/${id}/reset-password`, {}),
+
+  // Admin backstop for a lost authenticator: clears the user's TOTP + recovery
+  // codes and revokes their sessions so they sign in with just their password.
+  resetMfa: (id: number) => api.post(`/users/${id}/mfa/reset`, {}),
   
   updateMe: (data: {
     first_name?: string

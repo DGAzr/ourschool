@@ -94,6 +94,7 @@ class User(UserBase):
     id: int
     is_active: bool
     must_change_password: bool = False
+    mfa_enabled: bool = False
     theme_preference: Optional[str] = None
     created_at: datetime
     updated_at: datetime
@@ -127,6 +128,56 @@ class Token(BaseModel):
     access_token: str
     token_type: str
     session: SessionState
+
+
+class LoginResult(BaseModel):
+    """Result of a password login: either a full session, or an MFA challenge.
+
+    When the account has TOTP enabled the password step does not issue a
+    session; it returns ``mfa_required`` with a short-lived ``mfa_token`` that
+    the second step (``/auth/login/mfa``) exchanges for a session.
+    """
+
+    mfa_required: bool = False
+    mfa_token: Optional[str] = None
+    access_token: Optional[str] = None
+    token_type: Optional[str] = None
+    session: Optional[SessionState] = None
+
+
+class MfaLoginRequest(BaseModel):
+    """Second login step: the challenge token plus a TOTP or recovery code."""
+
+    mfa_token: str
+    code: str = Field(min_length=1, max_length=32)
+
+
+class MfaSetupResponse(BaseModel):
+    """Enrollment material returned when a user begins TOTP setup."""
+
+    secret: str
+    otpauth_uri: str
+    qr_svg: str
+
+
+class MfaActivateRequest(BaseModel):
+    code: str = Field(min_length=6, max_length=10)
+
+
+class MfaDisableRequest(BaseModel):
+    """Disable/regenerate re-auth: a current password or a live TOTP code."""
+
+    password: Optional[str] = None
+    code: Optional[str] = None
+
+
+class RecoveryCodesResponse(BaseModel):
+    recovery_codes: list[str]
+
+
+class MfaStatus(BaseModel):
+    mfa_enabled: bool
+    recovery_codes_remaining: int
 
 
 class TokenData(BaseModel):
