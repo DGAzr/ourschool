@@ -25,29 +25,20 @@ import {
   Award,
   BookOpen,
   MessageSquare,
-  Paperclip,
   CheckCircle,
   AlertCircle,
   Users,
 } from 'lucide-react'
 import { assignmentsApi } from '../../services/assignments'
-import { paperlessApi } from '../../services/paperless'
 import { StudentAssignment, AssignmentTemplate } from '../../types'
 import MarkdownRenderer from '../common/MarkdownRenderer'
 import { formatDateOnly } from '../../utils/formatters'
 import Modal from '../ui/Modal'
 import Button from '../ui/Button'
-import { Spinner, useToast } from '../ui'
+import { useToast } from '../ui'
 import { getErrorMessage } from '../../services/api'
 import { useAuth } from '../../contexts/AuthContext'
-import { usePaperlessStatus } from '../../hooks/usePaperlessStatus'
-import DocumentThumb from '../materials/DocumentThumb'
-import MaterialPreviewButton from '../materials/MaterialPreviewButton'
-import DocumentViewerModal from '../materials/DocumentViewerModal'
-import PaperlessPickerModal from '../lessons/PaperlessPickerModal'
-import { kindBadge } from '../materials/materialsLogic'
-import { PaperlessMaterial } from '../../types/paperless'
-import { attachedIds, combinedMaterials } from './assignmentMaterialsLogic'
+import AssignmentMaterialsSection from './AssignmentMaterialsSection'
 import { AssignmentInfo, SubmissionCard } from './AssignmentInfo'
 import AssignmentTimeLog from './AssignmentTimeLog'
 import SubmissionDialog from './SubmissionDialog'
@@ -125,18 +116,9 @@ const AssignmentDetailModalContent: React.FC<AssignmentDetailModalProps> = ({
 }) => {
   const { toast } = useToast()
   const { user } = useAuth()
-  const { status: paperlessStatus } = usePaperlessStatus()
   const [assignment, setAssignment] = useState<DetailedAssignment | null>(null)
   const [loading, setLoading] = useState(isOpen && !!assignmentId)
   const [error, setError] = useState<string | null>(null)
-  const [viewingMaterial, setViewingMaterial] =
-    useState<PaperlessMaterial | null>(null)
-  // One-off materials on this instance; editable by admins (write-through).
-  const [instanceMaterials, setInstanceMaterials] = useState<
-    PaperlessMaterial[]
-  >([])
-  const [pickerOpen, setPickerOpen] = useState(false)
-  const [busyDocId, setBusyDocId] = useState<number | null>(null)
   const [actionBusy, setActionBusy] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [notes, setNotes] = useState('')
@@ -149,7 +131,6 @@ const AssignmentDetailModalContent: React.FC<AssignmentDetailModalProps> = ({
         if (data.template) {
           setAssignment(data as DetailedAssignment)
           setNotes(data.student_notes ?? '')
-          setInstanceMaterials(data.paperless_materials ?? [])
           setError(null)
         } else {
           setError('Assignment template not found')
@@ -184,31 +165,6 @@ const AssignmentDetailModalContent: React.FC<AssignmentDetailModalProps> = ({
       setActionBusy(false)
     }
   }
-  const canEditMaterials = isAdmin && paperlessStatus?.connected === true
-  const materialRows = combinedMaterials(
-    assignment?.template?.paperless_materials ?? [],
-    instanceMaterials
-  )
-
-  const handleRemoveInstanceMaterial = async (material: PaperlessMaterial) => {
-    if (!assignment) return
-    setBusyDocId(material.document_id)
-    try {
-      await paperlessApi.detachFromAssignment(
-        assignment.id,
-        material.document_id
-      )
-      setInstanceMaterials((prev) =>
-        prev.filter((m) => m.document_id !== material.document_id)
-      )
-      toast('Material removed from this assignment')
-    } catch (err) {
-      toast(getErrorMessage(err, 'Could not remove document'), 'danger')
-    } finally {
-      setBusyDocId(null)
-    }
-  }
-
   const pct = assignment?.percentage_grade
   const pctColor =
     pct == null
@@ -358,74 +314,11 @@ const AssignmentDetailModalContent: React.FC<AssignmentDetailModalProps> = ({
             )}
 
             {/* Attached documents (template materials + this assignment's) */}
-            {(materialRows.length > 0 || canEditMaterials) && (
-              <div className={SECTION}>
-                <h3 className={SECTION_TITLE}>
-                  <Paperclip className="w-4 h-4 text-muted" /> Attached
-                  Documents
-                </h3>
-                <div className="space-y-1.5">
-                  {materialRows.map(
-                    ({ material, fromTemplate, fromInstance }) => (
-                      <div
-                        key={material.document_id}
-                        className="flex items-center gap-3 px-3 py-2 bg-panel border border-line rounded-field"
-                      >
-                        <DocumentThumb
-                          externalId={material.external_id}
-                          title={material.title}
-                          className="w-[28px] h-[36px] flex-shrink-0"
-                        />
-                        <div className="flex-1 min-w-0">
-                          <p className="text-[13px] font-medium text-ink truncate">
-                            {material.title}
-                          </p>
-                          <p className="font-mono text-[9.5px] text-faint tracking-wide">
-                            {kindBadge(material.material_kind)}
-                            {material.page_count
-                              ? ` · ${material.page_count} pp`
-                              : ''}
-                            {isAdmin &&
-                              ` · ${
-                                fromTemplate && fromInstance
-                                  ? 'TEMPLATE + THIS ASSIGNMENT'
-                                  : fromTemplate
-                                    ? 'TEMPLATE'
-                                    : 'THIS ASSIGNMENT'
-                              }`}
-                          </p>
-                        </div>
-                        {canEditMaterials &&
-                          fromInstance &&
-                          (busyDocId === material.document_id ? (
-                            <Spinner size="sm" />
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleRemoveInstanceMaterial(material)
-                              }
-                              className="text-[12px] font-medium text-muted hover:text-danger transition-colors flex-shrink-0"
-                            >
-                              Remove
-                            </button>
-                          ))}
-                        <MaterialPreviewButton material={material} onOpen={() => setViewingMaterial(material)} />
-                      </div>
-                    )
-                  )}
-                  {canEditMaterials && (
-                    <button
-                      type="button"
-                      onClick={() => setPickerOpen(true)}
-                      className="w-full py-2.5 rounded-[10px] border border-dashed border-btn-border text-[12.5px] font-semibold text-faint hover:text-ink hover:border-faint transition-colors"
-                    >
-                      ＋ Attach to this assignment
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
+            <AssignmentMaterialsSection
+              assignment={assignment}
+              wrapperClassName={SECTION}
+              titleClassName={SECTION_TITLE}
+            />
 
             {/* Timeline */}
             <div className={SECTION}>
@@ -596,38 +489,7 @@ const AssignmentDetailModalContent: React.FC<AssignmentDetailModalProps> = ({
         )}
       </div>
 
-      <DocumentViewerModal
-        material={viewingMaterial}
-        onClose={() => setViewingMaterial(null)}
-      />
-
       {submitting && assignment && <SubmissionDialog assignment={assignment} isOpen onClose={() => setSubmitting(false)} loading={actionBusy} onSubmit={(data) => void performWorkAction(() => assignmentsApi.updateStudentAssignment(assignmentId, { status: 'submitted', ...data }))} />}
-
-      {canEditMaterials && assignment && (
-        <PaperlessPickerModal
-          isOpen={pickerOpen}
-          onClose={() => setPickerOpen(false)}
-          attachedDocumentIds={attachedIds(
-            assignment.template?.paperless_materials ?? [],
-            instanceMaterials
-          )}
-          subjectId={assignment.template?.subject_id}
-          attachBatch={(docs) =>
-            paperlessApi.attachBatch(
-              'student-assignments',
-              assignment.id,
-              docs.map((d) => d.id)
-            )
-          }
-          attach={(doc) =>
-            paperlessApi.attachToAssignment(assignment.id, doc.id)
-          }
-          attachNoun="assignment"
-          onAttached={(added) =>
-            setInstanceMaterials((prev) => [...prev, ...added])
-          }
-        />
-      )}
     </AssignmentDetailShell>
   )
 }

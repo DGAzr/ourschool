@@ -6,6 +6,16 @@ All notable changes to OurSchool are documented here.
 
 ## [Unreleased]
 
+### Attach Paperless documents while grading
+
+- The grading desk now shows an **Attached Documents** section for each
+  submission, so teachers can attach a Paperless document to an assignment
+  without leaving grading. Template materials, one-off instance materials, and
+  previews match the assignment detail view, and attach/remove controls appear
+  for connected administrators.
+- No migration or backup change: this reuses the existing per-assignment
+  Paperless attachment that the assignment detail view already supported.
+
 ## [v1.1] — 2026-10-07
 
 ### PIN-protected student switching
