@@ -6,6 +6,24 @@ All notable changes to OurSchool are documented here.
 
 ## [Unreleased]
 
+### Two-factor authentication (TOTP) (#28)
+
+- Any user can turn on app-based two-factor authentication from **My Profile →
+  Two-factor authentication**: scan the QR with an authenticator app, confirm a
+  code, and save the one-time recovery codes shown once. After that, signing in
+  asks for a 6-digit code (or a recovery code) as a second step.
+- Recovery codes can be regenerated, and MFA can be disabled, after confirming a
+  password or a current code. Administrators can reset a user's MFA from the
+  **Users** table (the lost-device backstop), which also signs that user out.
+- Parent-run student sessions (**Switch to Student**) use the PIN path, so an
+  enrolled student never faces a code prompt during a guided switch, and MFA
+  settings are hidden inside a guided session.
+- TOTP secrets and recovery codes are credentials: like password hashes they are
+  **excluded from JSON school backups**, so a restored user re-enrolls.
+- **Upgrade:** deploy frontend and backend together and apply migrations
+  normally. No new configuration is required (the existing `SECRET_KEY` encrypts
+  stored secrets).
+
 ## [v1.1] — 2026-10-07
 
 ### PIN-protected student switching

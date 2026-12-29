@@ -18,6 +18,11 @@ PyJWT[crypto]==2.15.1
 # bcrypt>=4.1.  security.py now calls bcrypt directly with explicit 72-byte
 # truncation, preserving backward-compatibility with all existing $2b$ hashes.
 bcrypt==5.0.0
+# TOTP two-factor auth: RFC 6238 code generation/verification (pyotp) and the
+# pure-Python QR encoder (segno, no Pillow/lxml dependency) used to render the
+# authenticator enrollment QR as inline SVG.
+pyotp==2.12.5
+segno==1.6.6
 
 # Data validation and settings
 pydantic[email]==2.13.5

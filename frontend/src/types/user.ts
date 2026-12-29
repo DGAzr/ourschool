@@ -30,6 +30,8 @@ export interface User {
   is_active: boolean
   // Server requires a password rotation (seeded/temporary credentials)
   must_change_password?: boolean
+  // TOTP two-factor auth is enabled on this account
+  mfa_enabled?: boolean
   // Student-specific fields (only populated for student users)
   parent_id?: number
   date_of_birth?: string | null

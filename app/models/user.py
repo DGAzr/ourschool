@@ -70,6 +70,18 @@ class User(Base):
     # admin-issued temporary passwords).
     must_change_password = Column(Boolean, default=False, nullable=False)
 
+    # TOTP two-factor auth. ``totp_secret_encrypted`` holds the Fernet-encrypted
+    # base32 seed (app/core/crypto.py); it is written during setup while
+    # ``mfa_enabled`` is still False, then confirmed. Once enabled, a password
+    # login yields only a short-lived challenge until a valid code is supplied.
+    # Like ``hashed_password`` these are credentials: they are never exported in
+    # the JSON backup, so a restored user re-enrolls (same as password reset).
+    mfa_enabled = Column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    totp_secret_encrypted = Column(String, nullable=True)
+    mfa_enrolled_at = Column(DateTime(timezone=True), nullable=True)
+
     # UI theme preference ("light" | "dark" | "system"); NULL means the
     # client falls back to its locally stored preference.
     theme_preference = Column(String(10), nullable=True)
@@ -143,3 +155,36 @@ class User(Base):
         back_populates="student",
         cascade="all, delete-orphan",
     )
+
+    # Single-use TOTP recovery codes (hashed); deleted with the user.
+    recovery_codes = relationship(
+        "UserRecoveryCode",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+
+
+class UserRecoveryCode(Base):
+    """A single-use MFA recovery code, stored only as a bcrypt hash.
+
+    Issued in a batch when TOTP is activated (and on regenerate); ``used_at``
+    is stamped the first time a code authenticates a login, after which it can
+    never be reused. Like other credentials these are excluded from the JSON
+    backup.
+    """
+
+    __tablename__ = "user_recovery_codes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    code_hash = Column(String, nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    user = relationship("User", back_populates="recovery_codes")
