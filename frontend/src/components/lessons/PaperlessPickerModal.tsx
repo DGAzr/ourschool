@@ -16,8 +16,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import React, { useState } from 'react'
-import { Check, Search } from 'lucide-react'
+import React, { useEffect, useRef, useState } from 'react'
+import { Check, RefreshCw, Search } from 'lucide-react'
 
 import Modal from '../ui/Modal/Modal'
 import { Button, Spinner, useToast } from '../ui'
@@ -95,7 +95,7 @@ const PickerContent: React.FC<PaperlessPickerModalProps> = ({
   onAttached,
 }) => {
   const { toast } = useToast()
-  const { status } = usePaperlessStatus()
+  const { status, syncing, syncNow } = usePaperlessStatus()
   const [chip, setChip] = useState<KindChip>('all')
   const [query, setQuery] = useState('')
   const [selectedDocs, setSelectedDocs] = React.useState<
@@ -111,6 +111,7 @@ const PickerContent: React.FC<PaperlessPickerModalProps> = ({
     loadingMore,
     hasMore,
     loadMore,
+    refresh: refreshDocuments,
   } = usePaperlessDocuments({
     subjectIds: subjectId ? [subjectId] : [],
     kinds: chip === 'all' ? [] : [chip],
@@ -118,6 +119,32 @@ const PickerContent: React.FC<PaperlessPickerModalProps> = ({
     lessonId,
     limit: 40,
   })
+
+  const connected = status?.connected === true
+
+  // Pull the freshly synced documents into the open picker when a sync the
+  // teacher started from here finishes. A ref gates on our own trigger so the
+  // 2s background status poll doesn't refetch on every unrelated sync, and the
+  // true→false edge fires the refresh exactly once.
+  const awaitingSync = useRef(false)
+  useEffect(() => {
+    if (syncing) return
+    if (awaitingSync.current) {
+      awaitingSync.current = false
+      void refreshDocuments()
+    }
+  }, [syncing, refreshDocuments])
+
+  const handleSyncNow = async () => {
+    try {
+      awaitingSync.current = true
+      await syncNow()
+      toast('Sync queued — new documents will appear here when it finishes')
+    } catch (err) {
+      awaitingSync.current = false
+      toast(getErrorMessage(err, 'Sync failed'), 'danger')
+    }
+  }
   const documents = withAttachedFlags(fetched, attachedDocumentIds)
   // Selection is pruned at render time (no state-sync effect): docs that
   // became attached or fell out of the current filter stay in `selected`
@@ -192,11 +219,27 @@ const PickerContent: React.FC<PaperlessPickerModalProps> = ({
     >
       <div className="space-y-3.5">
         <PaperlessConnectionBanner disconnected={status?.connected === false} />
-        <div className="flex items-center justify-end">
+        <div className="flex items-center justify-end gap-1.5">
           <SyncPill
             lastSyncAt={status?.last_sync_at}
             status={status?.last_sync_status}
           />
+          <button
+            type="button"
+            onClick={handleSyncNow}
+            disabled={!connected || syncing}
+            aria-label="Sync Paperless now"
+            title={
+              !connected
+                ? 'Reconnect Paperless to sync new documents'
+                : syncing
+                  ? 'Syncing…'
+                  : 'Sync now'
+            }
+            className="inline-flex items-center justify-center w-6 h-6 rounded-[6px] border border-line bg-panel-2 text-muted hover:text-ink hover:border-faint disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+          >
+            <RefreshCw size={12} className={syncing ? 'animate-spin' : ''} />
+          </button>
         </div>
 
         {/* Search */}
